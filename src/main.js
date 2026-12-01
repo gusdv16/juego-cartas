@@ -17,7 +17,8 @@ const loadStats=()=>{try{return JSON.parse(localStorage.getItem('duelo.stats'))|
 function record(me,opp,mine,theirs){
   if(!opp||me===opp)return;
   const s=loadStats(),t=n=>s[n]||(s[n]={w:0,l:0,d:0});
-  if(mine>theirs){t(me).w++;t(opp).l++;}else if(mine<theirs){t(me).l++;t(opp).w++;}else{t(me).d++;t(opp).d++;}
+  const win=n=>{const x=t(n);x.w++;x.streak=(x.streak||0)+1;x.best=Math.max(x.best||0,x.streak);},lose=n=>{const x=t(n);x.l++;x.streak=0;};
+  if(mine>theirs){win(me);lose(opp);}else if(mine<theirs){lose(me);win(opp);}else{t(me).d++;t(opp).d++;}
   localStorage.setItem('duelo.stats',JSON.stringify(s));
 }
 let recorded=false,guestName='Rival';
@@ -27,7 +28,7 @@ function records(){
   const top=rows[0];
   go(`<main class="c"><h2>🏆 Récords</h2>
   ${top?`<p class="sub">Más victorias: <b>${esc(top[0])}</b> (${top[1].w})</p>
-  <table class="rk"><tr><th>#</th><th>Jugador</th><th>G</th><th>P</th><th>E</th></tr>${rows.map((r,i)=>`<tr><td>${i+1}</td><td>${esc(r[0])}</td><td>${r[1].w}</td><td>${r[1].l}</td><td>${r[1].d}</td></tr>`).join('')}</table>`:'<p class="sub">Aún no hay partidas registradas.</p>'}
+  <table class="rk"><tr><th>#</th><th>Jugador</th><th>G</th><th>P</th><th>E</th><th>🔥</th></tr>${rows.map((r,i)=>`<tr><td>${i+1}</td><td>${esc(r[0])}</td><td>${r[1].w}</td><td>${r[1].l}</td><td>${r[1].d}</td><td>${r[1].streak||0}/${r[1].best||0}</td></tr>`).join('')}</table>`:'<p class="sub">Aún no hay partidas registradas.</p>'}
   <button id="b">Volver</button></main>`,()=>{$('#b').onclick=home;});
 }
 
@@ -140,11 +141,11 @@ function render(v,onPick,onRematch){
     <p class="sub">${v.picked!==null?'Esperando al rival…':'Elige una carta'}</p>`;
   }
   const keepTimer=cleanup;
-  go(`<main class="g"><header><span>Ronda ${Math.min(v.round,v.total)}/${v.total}</span><span class="sc">Tú ${v.me} · Rival ${v.opp}</span></header>
+  go(`<main class="g"><header><span>Ronda ${Math.min(v.round,v.total)}/${v.total}</span><span class="sc">Tú ${v.me} · Rival ${v.opp}${(loadStats()[myName()]||{}).streak>1?` · 🔥${loadStats()[myName()].streak}`:''}</span></header>
   <section class="mid">${mid}</section>
   <p class="hint">🔥 vence 🌿 · 🌿 vence 💧 · 💧 vence 🔥 (+2)</p>
   <footer class="hand ${v.picked!==null||rv||v.over?'lock':'ready'}">${v.hand.map(c=>`<button class="hc ${c.used?'used':''} ${v.picked===c.id?'sel':''}" data-id="${c.id}" ${c.used||v.picked!==null||rv||v.over?'disabled':''}>${card(c)}</button>`).join('')}</footer></main>`,()=>{
-    app.querySelectorAll('.hc').forEach(b=>b.onclick=()=>onPick(+b.dataset.id));
+    app.querySelectorAll('.hc').forEach(b=>b.onclick=()=>{navigator.vibrate&&navigator.vibrate(25);onPick(+b.dataset.id);});
     if(v.over){$('#re').onclick=onRematch;$('#ho').onclick=()=>{keepTimer();home();};}
   });
 }

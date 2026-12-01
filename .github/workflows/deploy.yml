@@ -1,5 +1,6 @@
 # En cada push a main: corre el test, compila y publica solo `dist` en la rama `deploy`.
 # Hostinger tiene esa rama enlazada a public_html/duelo y la actualiza por webhook.
+# El historial de `deploy` es lineal (un commit por build) para que el pull del servidor sea fast-forward.
 name: build-and-publish
 on:
   push:
@@ -18,10 +19,14 @@ jobs:
       - run: npm run build
       - name: Publicar dist en la rama deploy
         run: |
-          cd dist
-          git init -q -b deploy
+          URL="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git clone -q --depth 1 --branch deploy "$URL" out 2>/dev/null || { git init -q -b deploy out; git -C out remote add origin "$URL"; }
+          find out -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -r dist/. out/
+          cd out
           git config user.name "github-actions"
           git config user.email "actions@users.noreply.github.com"
           git add -A
+          git diff --cached --quiet && { echo "sin cambios"; exit 0; }
           git commit -q -m "build ${GITHUB_SHA::7}"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" deploy
+          git push origin deploy
