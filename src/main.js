@@ -1,5 +1,5 @@
 import './style.css';
-import {Duel,ICON} from './game.js';
+import {Duel,ICON,SPECIAL} from './game.js';
 import {byId} from './cartas.js';
 import {hostStart,guestJoin,qrToCanvas,scanQR,watch} from './net.js';
 
@@ -83,33 +83,49 @@ function joinFlow(){
   },home,true);
 }
 
+// Tiempo por ronda: al vencer, juega al azar por quien no eligió.
+function armRound(game,act,st){
+  clearTimeout(st.rt);
+  if(game.reveal||game.over)return;
+  st.rt=setTimeout(()=>{
+    if(game.reveal||game.over)return;
+    for(const s of ['host','guest']){
+      if(game.picks[s]!==null)continue;
+      const free=game.hands[s].filter(c=>!game.used[s].has(c.id));
+      if(free.length)act(s,free[Math.floor(Math.random()*free.length)].id);
+    }
+  },Math.max(0,game.deadline-Date.now())+50);
+}
 function runHost(t){
   const game=new Duel();let timer=null;
-  guestName='Rival';
-  const push=()=>{render({...game.viewFor('host'),oppName:guestName},id=>act('host',id),rematch);t.send({t:'view',v:{...game.viewFor('guest'),oppName:myName()}});};
+  guestName='Rival';curNet={t,host:true};
+  const st={rt:null};
+  const push=()=>{render({...game.viewFor('host'),oppName:guestName},id=>act('host',id),rematch);t.send({t:'view',v:{...game.viewFor('guest'),oppName:myName()}});armRound(game,act,st);};
   const act=(side,id)=>{
     if(!game.pick(side,id))return;
     push();
     if(game.reveal){clearTimeout(timer);timer=setTimeout(()=>{game.next();push();},2800);}
   };
   const rematch=()=>{game.reset();push();};
-  t.onmessage=m=>{if(m.t==='hello'){guestName=String(m.name||'Rival').slice(0,16);push();}if(m.t==='pick')act('guest',m.id);if(m.t==='rematch')rematch();};
-  t.onclose=()=>{clearTimeout(timer);lost();};
+  t.onmessage=m=>{if(miniMsg(m,true))return;if(m.t==='hello'){guestName=String(m.name||'Rival').slice(0,16);push();}if(m.t==='pick')act('guest',m.id);if(m.t==='rematch')rematch();};
+  t.onclose=()=>{clearTimeout(timer);clearTimeout(st.rt);lost();};
   push();
   cleanup=()=>{};
 }
 function runGuest(t){
-  t.send({t:'hello',name:myName()});
-  t.onmessage=m=>{if(m.t==='view')render(m.v,id=>t.send({t:'pick',id}),()=>t.send({t:'rematch'}));};
+  t.send({t:'hello',name:myName()});curNet={t,host:false};
+  t.onmessage=m=>{if(miniMsg(m,false))return;if(m.t==='view')render(m.v,id=>t.send({t:'pick',id}),()=>t.send({t:'rematch'}));};
   t.onclose=lost;
 }
-function lost(){go('<main class="c"><h2>Se perdió la conexión 😕</h2><button id="b">Volver</button></main>',()=>$('#b').onclick=home);}
+function lost(){curNet=null;lastOver=null;miniActive=false;go('<main class="c"><h2>Se perdió la conexión 😕</h2><button id="b">Volver</button></main>',()=>$('#b').onclick=home);}
 
 function practice(){
-  const game=new Duel();let timer=null;
+  curNet=null;
+  const game=new Duel();let timer=null;const st={rt:null};
   const push=()=>{
     render(game.viewFor('host'),id=>act('host',id),()=>{game.reset();push();});
-    cleanup=()=>clearTimeout(timer);
+    cleanup=()=>{clearTimeout(timer);clearTimeout(st.rt);};
+    armRound(game,act,st);
     if(!game.reveal&&!game.over&&game.picks.guest===null){
       const free=game.hands.guest.filter(c=>!game.used.guest.has(c.id));
       setTimeout(()=>{if(game.picks.guest===null&&!game.reveal&&!game.over&&free.length)act('guest',free[Math.floor(Math.random()*free.length)].id);},600+Math.random()*1200);
@@ -124,29 +140,101 @@ function practice(){
 
 // Carta base: marco del color del elemento, poder en la esquina, ícono de la criatura al centro y nombre abajo.
 const card=(c,cls='')=>{const k=byId[c.cid]||{nombre:'',ic:ICON[c.el]};
-  return`<div class="card ${c.el} ${cls}"><span class="el">${ICON[c.el]}</span><span class="pw">${c.pw}</span><span class="ic">${k.ic}</span><span class="nm">${k.nombre}</span></div>`;};
+  return`<div class="card ${c.el} ${c.sp?'sp-'+c.sp:''} ${cls}">${c.sp?`<span class="sp">${SPECIAL[c.sp]}</span>`:''}<span class="el">${ICON[c.el]}</span><span class="pw">${c.pw}</span><span class="ic">${k.ic}</span><span class="nm">${k.nombre}</span></div>`;};
+// Minijuego de clicks entre partidas: 10 s, un tema al azar. Récord personal por tema en localStorage.
+const MINI=[
+  {id:'galletas',title:'🍪 Comegalletas',btn:'😋',tip:'¡Toca para comer galletas!',
+   stage:n=>`<div class="face">😋</div><div class="pile">${'🍪'.repeat(6-Math.floor((n%12)/2))}</div>`},
+  {id:'pesas',title:'🏋️ Pesas',btn:'💪',tip:'¡Toca para levantar!',
+   stage:n=>`<div class="face">${n%2?'🏋️':'🧍'}</div><div class="pile">${'🏅'.repeat(Math.min(8,Math.floor(n/10)))}</div>`},
+  {id:'carrera',title:'🏃 Carrera',btn:'👟',tip:'¡Toca para correr! Meta: 60 pasos',goal:60,
+   stage:n=>`<div class="track"><span style="left:${Math.min(88,n/60*88)}%">${n%2?'🏃':'🏃‍♂️'}</span><b>🏁</b></div>`},
+  {id:'bote',title:'🛶 Bote que se hunde',btn:'🪣',tip:'¡Toca para sacar agua!',sink:true,
+   stage:(n,L)=>`<div class="boat"><span>🛶</span><div class="water" style="height:${Math.min(100,L)}%"></div></div>`},
+];
+let lastMini=-1,curNet=null,lastOver=null,miniActive=false,oppScore=null,oppCb=null;
+// Minijuego simultáneo: el anfitrión elige el tema y avisa; cada uno juega y se mandan el puntaje.
+function askMini(){
+  if(!curNet||!lastOver||miniActive)return;
+  if(curNet.host){const i=Math.floor(Math.random()*MINI.length);curNet.t.send({t:'mini',i});minigame(lastOver,i,curNet.t);}
+  else curNet.t.send({t:'minireq'});
+}
+function miniMsg(m,host){
+  if(m.t==='miniscore'){oppScore=m.sc;oppCb&&oppCb();return true;}
+  if(host&&m.t==='minireq'){askMini();return true;}
+  if(!host&&m.t==='mini'){if(lastOver&&!miniActive)minigame(lastOver,m.i,curNet&&curNet.t);return true;}
+  return false;
+}
+function minigame(back,forced,net){
+  let i=forced;
+  if(i==null){do{i=Math.floor(Math.random()*MINI.length);}while(i===lastMini&&MINI.length>1);}
+  lastMini=i;oppScore=null;oppCb=null;miniActive=true;
+  const t=MINI[i],MS=10000,fmt=sc=>t.goal&&sc>60?(MS/1000-(sc-60)).toFixed(2)+' s':Math.floor(sc)+'',bests=JSON.parse(localStorage.getItem('duelo.mini')||'{}');
+  go(`<main class="c mini"><h2>${t.title}</h2><p class="sub" id="ms">${t.tip} · 10 s · Récord: ${bests[t.id]||0}</p>
+  <div class="stage" id="stg"></div><div class="tb"><i id="tb"></i></div>
+  <button class="tap" id="tap">${t.btn}</button><p class="big" id="cnt">0</p><button class="ghost" id="bk">Volver</button></main>`,()=>{
+    let n=0,L=30,started=false,done=false,t0=0,iv=null,sc=0;
+    const draw=()=>{$('#stg').innerHTML=t.stage(n,L);$('#cnt').textContent=n;};
+    const end=msg=>{
+      if(done)return;done=true;clearInterval(iv);
+      sc=n;if(t.goal&&n>=t.goal)sc=60+Math.max(0,MS-(Date.now()-t0))/1000;
+      const nb=n>(bests[t.id]||0);if(nb){bests[t.id]=n;localStorage.setItem('duelo.mini',JSON.stringify(bests));}
+      go(`<main class="c mini"><h2>${msg}</h2><p class="big">${n}</p><p class="sub">${nb?'🎉 ¡Nuevo récord!':'Récord: '+(bests[t.id]||0)}</p>${net?'<p id="vs"></p>':''}
+      <button id="ot">Otra vez</button><button class="ghost" id="bk">Volver</button></main>`,()=>{
+        miniActive=false;
+        if(net){
+          const showVs=()=>{const e=$('#vs');if(!e)return;e.textContent=oppScore==null?'Rival jugando…':`Rival: ${fmt(oppScore)} · ${sc>oppScore?'🏆 ¡Ganaste el minijuego!':sc<oppScore?'😵 Perdiste':'🤝 Empate'}`;};
+          oppCb=showVs;showVs();net.send({t:'miniscore',sc});
+          $('#ot').onclick=()=>{oppCb=null;askMini();};
+        }else $('#ot').onclick=()=>minigame(back);
+        $('#bk').onclick=()=>{oppCb=null;back();};
+      });
+    };
+    const tick=()=>{
+      const el=Date.now()-t0;
+      if(t.sink)L+=0.6; // 12%/s
+      $('#tb').style.width=Math.max(0,100-el/MS*100)+'%';draw();
+      if(t.sink&&L>=100)return end('¡Te hundiste! 🫧');
+      if(el>=MS)end('¡Tiempo!');
+    };
+    $('#tap').onpointerdown=e=>{
+      e.preventDefault();if(done)return;
+      if(!started){started=true;t0=Date.now();iv=setInterval(tick,50);$('#ms').textContent='¡Dale!';}
+      n++;if(t.sink)L=Math.max(0,L-2);
+      navigator.vibrate&&navigator.vibrate(10);
+      if(t.goal&&n>=t.goal){draw();return end('¡Llegaste a la meta! '+((Date.now()-t0)/1000).toFixed(2)+' s');}
+      draw();
+    };
+    $('#bk').onclick=()=>{clearInterval(iv);back();};
+    cleanup=()=>{done=true;clearInterval(iv);miniActive=false;};
+    draw();
+  });
+}
+
 function render(v,onPick,onRematch){
   const rv=v.reveal;
   if(v.over&&!recorded){recorded=true;record(myName(),v.oppName,v.me,v.opp);}
   if(!v.over)recorded=false;
+  lastOver=v.over?()=>render(v,onPick,onRematch):null;
   let mid;
   if(v.over){
     const r=v.me>v.opp?'🏆 ¡Ganaste!':v.me<v.opp?'😵 Perdiste':'🤝 Empate';
-    mid=`<div class="end"><h2>${r}</h2><p>${v.me} – ${v.opp}</p><button id="re">Revancha</button><button class="ghost" id="ho">Salir</button></div>`;
+    mid=`<div class="end"><h2>${r}</h2><p>${v.me} – ${v.opp}</p><button id="re">Revancha</button><button class="ghost" id="mg">🎮 Minijuego</button><button class="ghost" id="ho">Salir</button></div>`;
   }else if(rv){
     const r=rv.result>0?'¡Ganas la ronda!':rv.result<0?'Pierdes la ronda':'Empate';
-    mid=`<div class="arena">${card(rv.theirs,'big')}<b>VS</b>${card(rv.mine,'big')}</div><h3 class="res r${rv.result}">${r}</h3>`;
+    const fx=x=>x>0?'win':x<0?'lose':'';
+    mid=`<div class="arena">${card(rv.theirs,'big flip '+fx(-rv.result))}<b>VS</b>${card(rv.mine,'big flip d2 '+fx(rv.result))}</div><h3 class="res r${rv.result}">${r}</h3>`;
   }else{
     mid=`<div class="arena"><div class="card back big ${v.oppPicked?'ready':''}">?</div><b>VS</b>${v.picked!==null?card(v.hand[v.picked],'big'):'<div class="card slot big"></div>'}</div>
     <p class="sub">${v.picked!==null?'Esperando al rival…':'Elige una carta'}</p>`;
   }
   const keepTimer=cleanup;
-  go(`<main class="g"><header><span>Ronda ${Math.min(v.round,v.total)}/${v.total}</span><span class="sc">Tú ${v.me} · Rival ${v.opp}${(loadStats()[myName()]||{}).streak>1?` · 🔥${loadStats()[myName()].streak}`:''}</span></header>
+  go(`<main class="g"><header><span>Ronda ${Math.min(v.round,v.total)}/${v.total}</span><span class="sc">Tú ${v.me} · Rival ${v.opp}${(loadStats()[myName()]||{}).streak>1?` · 🔥${loadStats()[myName()].streak}`:''}</span></header>${v.left!=null?`<div class="bar"><i style="animation-duration:${v.ms}ms;animation-delay:-${v.ms-v.left}ms"></i></div>`:''}
   <section class="mid">${mid}</section>
-  <p class="hint">🔥 vence 🌿 · 🌿 vence 💧 · 💧 vence 🔥 (+2)</p>
+  <p class="hint">🔥 vence 🌿 · 🌿 vence 💧 · 💧 vence 🔥 (+2) · 🛡️ anula la ventaja rival · ×2 duplica el poder</p>
   <footer class="hand ${v.picked!==null||rv||v.over?'lock':'ready'}">${v.hand.map(c=>`<button class="hc ${c.used?'used':''} ${v.picked===c.id?'sel':''}" data-id="${c.id}" ${c.used||v.picked!==null||rv||v.over?'disabled':''}>${card(c)}</button>`).join('')}</footer></main>`,()=>{
     app.querySelectorAll('.hc').forEach(b=>b.onclick=()=>{navigator.vibrate&&navigator.vibrate(25);onPick(+b.dataset.id);});
-    if(v.over){$('#re').onclick=onRematch;$('#ho').onclick=()=>{keepTimer();home();};}
+    if(v.over){$('#mg').onclick=()=>curNet?askMini():minigame(()=>render(v,onPick,onRematch));$('#re').onclick=onRematch;$('#ho').onclick=()=>{keepTimer();home();};}
   });
 }
 home();
