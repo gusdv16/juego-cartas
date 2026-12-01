@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.claude/
+_v.config.js
+_t.html
