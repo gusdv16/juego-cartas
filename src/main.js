@@ -1,5 +1,6 @@
 import './style.css';
 import {Duel,ICON,SPECIAL} from './game.js';
+import {Trampa,botAction,RANKS,SUITS,rankOf,suitOf,MAX_P,MIN_P} from './trampa.js';
 import {byId} from './cartas.js';
 import {hostStart,guestJoin,qrToCanvas,scanQR,watch} from './net.js';
 
@@ -35,10 +36,10 @@ function records(){
 function home(){
   go(`<main class="c"><h1>⚔️ Duelo de Cartas</h1><p class="sub">Partidas de 3 minutos. Sin internet.</p>
   <input id="nm" maxlength="16" placeholder="Tu nombre" value="${esc(localStorage.getItem('duelo.name')||'')}">
-  <button id="h">Crear partida</button><button id="j">Unirme</button><button id="p" class="ghost">Practicar contra bot</button><button id="r" class="ghost">🏆 Récords</button></main>`,()=>{
+  <button id="h">Crear partida</button><button id="j">Unirme</button><button id="p" class="ghost">Practicar contra bot</button><button id="tr">🃏 Trampa (2-6 jugadores)</button><button id="r" class="ghost">🏆 Récords</button></main>`,()=>{
     const save=()=>{localStorage.setItem('duelo.name',$('#nm').value.trim()||'Jugador');};
     $('#nm').oninput=save;
-    $('#h').onclick=()=>{save();hostFlow();};$('#j').onclick=()=>{save();joinFlow();};$('#p').onclick=practice;$('#r').onclick=records;
+    $('#h').onclick=()=>{save();hostFlow();};$('#j').onclick=()=>{save();joinFlow();};$('#p').onclick=practice;$('#tr').onclick=()=>{save();TR.players=[];trHostLobby();};$('#r').onclick=records;
   });
 }
 
@@ -114,7 +115,7 @@ function runHost(t){
 }
 function runGuest(t){
   t.send({t:'hello',name:myName()});curNet={t,host:false};
-  t.onmessage=m=>{if(miniMsg(m,false))return;if(m.t==='view')render(m.v,id=>t.send({t:'pick',id}),()=>t.send({t:'rematch'}));};
+  t.onmessage=m=>{if(m.t==='trlobby'||m.t==='trview')return trGuestMsg(m,t);if(miniMsg(m,false))return;if(m.t==='view')render(m.v,id=>t.send({t:'pick',id}),()=>t.send({t:'rematch'}));};
   t.onclose=lost;
 }
 function lost(){curNet=null;lastOver=null;miniActive=false;go('<main class="c"><h2>Se perdió la conexión 😕</h2><button id="b">Volver</button></main>',()=>$('#b').onclick=home);}
@@ -173,7 +174,7 @@ function minigame(back,forced,net){
   go(`<main class="c mini"><h2>${t.title}</h2><p class="sub" id="ms">${t.tip} · 10 s · Récord: ${bests[t.id]||0}</p>
   <div class="stage" id="stg"></div><div class="tb"><i id="tb"></i></div>
   <button class="tap" id="tap">${t.btn}</button><p class="big" id="cnt">0</p><button class="ghost" id="bk">Volver</button></main>`,()=>{
-    let n=0,L=30,started=false,done=false,t0=0,iv=null,sc=0;
+    let n=0,L=30,started=false,done=false,t0=0,iv=null,sc=0,cd=null;
     const draw=()=>{$('#stg').innerHTML=t.stage(n,L);$('#cnt').textContent=n;};
     const end=msg=>{
       if(done)return;done=true;clearInterval(iv);
@@ -203,15 +204,142 @@ function minigame(back,forced,net){
     };
     $('#tap').onpointerdown=e=>{
       e.preventDefault();if(done)return;
-      if(!started){started=true;t0=Date.now();iv=setInterval(tick,50);$('#ms').textContent='¡Dale!';}
+      if(!started)return;
       n++;if(t.sink)L=Math.max(0,L-2);
       navigator.vibrate&&navigator.vibrate(10);
       if(t.goal&&n>=t.goal){draw();return end('¡Llegaste a la meta! '+((Date.now()-t0)/1000).toFixed(2)+' s');}
       draw();
     };
     $('#bk').onclick=()=>{clearInterval(iv);back();};
-    cleanup=()=>{done=true;clearInterval(iv);miniActive=false;};
+    cleanup=()=>{done=true;clearInterval(iv);clearInterval(cd);miniActive=false;};
     draw();
+    // Cuenta regresiva 3-2-1 para que ambos arranquen a la vez; los toques se ignoran hasta el "¡YA!".
+    const tapBtn=$('#tap');tapBtn.disabled=true;let c=3;
+    const show=()=>{$('#stg').innerHTML='<div class="cd">'+(c>0?c:'¡YA!')+'</div>';$('#ms').textContent=c>0?'Prepárate…':'¡Dale!';};
+    show();
+    cd=setInterval(()=>{
+      c--;show();
+      if(c<=0){clearInterval(cd);tapBtn.disabled=false;started=true;t0=Date.now();iv=setInterval(tick,50);}
+    },900);
+  });
+}
+
+
+// ───────── Trampa (2-6 jugadores): el anfitrión es el servidor, los demás se unen con "Unirme" (QR) y se pueden sumar bots ─────────
+const TR={players:[],game:null,hand:6,rv:null,bt:null,screen:''};
+let trSel=new Set();
+const trNames=()=>TR.players.map(p=>p.name);
+const trSend=(p,m)=>p.t&&p.t.send(m);
+function trBroadcastLobby(){TR.players.forEach((p,i)=>p.kind==='guest'&&trSend(p,{t:'trlobby',names:trNames(),you:i}));}
+function trExit(){clearTimeout(TR.rv);clearTimeout(TR.bt);TR.players.forEach(p=>{if(p.kind==='guest'){p.t.onclose=null;try{p.t.close();}catch{}}});TR.players=[];TR.game=null;TR.screen='';home();}
+
+function trHostLobby(){
+  if(!TR.players.length)TR.players=[{kind:'host',name:myName()},{kind:'bot',name:'Bot 1'}];
+  TR.screen='lobby';TR.game=null;
+  const n=TR.players.length;
+  go(`<main class="c"><h2>🃏 Trampa</h2><p class="sub">Gana quien se queda sin cartas. Puedes mentir al jugar… si te dudan y mentías, recoges la pila.</p>
+  <ul class="pls">${TR.players.map((p,i)=>`<li>${p.kind==='host'?'👑':p.kind==='bot'?'🤖':'📱'} ${esc(p.name)}${p.kind==='bot'?`<button class="x" data-i="${i}">✕</button>`:''}</li>`).join('')}</ul>
+  <button id="ad" ${n>=MAX_P?'disabled':''}>＋ Jugador (QR)</button><button class="ghost" id="ab" ${n>=MAX_P?'disabled':''}>＋ Bot</button>
+  <label class="sub">Cartas por jugador <select id="hs"><option value="6">6 (partida corta)</option><option value="10">10</option><option value="0">Mazo completo (larga)</option></select></label>
+  <button id="go" ${n<MIN_P?'disabled':''}>▶️ Empezar (${n} jugadores)</button><button class="ghost" id="bk">Volver</button></main>`,()=>{
+    $('#hs').value=String(TR.hand);$('#hs').onchange=e=>{TR.hand=+e.target.value;};
+    $('#ad').onclick=trAddPlayer;
+    $('#ab').onclick=()=>{const k=TR.players.filter(p=>p.kind==='bot').length;TR.players.push({kind:'bot',name:'Bot '+(k+1)});trBroadcastLobby();trHostLobby();};
+    app.querySelectorAll('.x').forEach(b=>b.onclick=()=>{TR.players.splice(+b.dataset.i,1);trBroadcastLobby();trHostLobby();});
+    $('#go').onclick=trStart;$('#bk').onclick=trExit;
+  });
+}
+async function trAddPlayer(){
+  go('<main class="c"><h2>Preparando…</h2></main>');
+  const h=await hostStart(),t=h.transport;
+  t.onmessage=m=>trHostMsg(t,m);
+  t.onopen=()=>{TR.players.push({kind:'guest',name:'Jugador',t});trBroadcastLobby();if(TR.screen==='lobby')trHostLobby();};
+  t.onclose=()=>trGuestLeft(t);
+  const back=()=>{if(!TR.players.some(p=>p.t===t)){t.onclose=null;try{t.close();}catch{}}trHostLobby();};
+  go(`<main class="c"><h2>1. Que el jugador escanee esto (con "Unirme")</h2><canvas id="qr"></canvas>
+  <details><summary>¿No escanea? Copiar código</summary><textarea readonly>${h.code}</textarea></details>
+  <button id="n">2. Escanear su respuesta</button><button class="ghost" id="b">Cancelar</button></main>`,async()=>{
+    await qrToCanvas($('#qr'),h.code);$('#b').onclick=back;
+    $('#n').onclick=()=>scanFlow('Escanea el QR de respuesta del jugador',async ans=>{
+      go('<main class="c"><h2>Conectando…</h2><p class="sub" id="st"></p></main>',()=>{watch(h.pc,s=>{const e=$('#st');if(e)e.textContent=s;});});
+      try{await h.accept(ans);}catch(e){go('<main class="c"><h2>Código inválido</h2><button id="b">Volver</button></main>',()=>$('#b').onclick=back);}
+    },back,true);
+  });
+}
+function trHostMsg(t,m){
+  const i=TR.players.findIndex(p=>p.t===t);
+  if(m.t==='hello'&&i>=0){TR.players[i].name=String(m.name||'Jugador').slice(0,16);trBroadcastLobby();if(TR.screen==='lobby')trHostLobby();return;}
+  if(i<0||!TR.game)return;
+  if(m.t==='trplay')trAct(i,'play',m.ids);else if(m.t==='trdoubt')trAct(i,'doubt');else if(m.t==='trpass')trAct(i,'pass');
+}
+function trGuestLeft(t){
+  const i=TR.players.findIndex(p=>p.t===t);if(i<0)return;
+  if(TR.game){TR.players[i]={kind:'bot',name:TR.players[i].name+' 🤖'};trPush();}
+  else{TR.players.splice(i,1);trBroadcastLobby();if(TR.screen==='lobby')trHostLobby();}
+}
+function trStart(){
+  TR.game=new Trampa(TR.players.length,Math.random,TR.hand);TR.screen='game';trSel=new Set();trPush();
+}
+function trAct(p,type,ids){
+  const g=TR.game;if(!g)return;
+  const ok=type==='play'?g.play(p,ids):type==='doubt'?g.doubt(p):g.pass(p);
+  if(!ok)return;
+  clearTimeout(TR.rv);trPush();
+  if(g.reveal)TR.rv=setTimeout(()=>{g.reveal=null;trPush();},3600);
+}
+function trView(i){return{...TR.game.viewFor(i),names:trNames(),kinds:TR.players.map(p=>p.kind)};}
+function trPush(){
+  const g=TR.game;if(!g)return;
+  trRender(trView(0),{play:ids=>trAct(0,'play',ids),doubt:()=>trAct(0,'doubt'),pass:()=>trAct(0,'pass'),rematch:()=>trStart(),exit:trExit});
+  TR.players.forEach((p,i)=>p.kind==='guest'&&trSend(p,{t:'trview',v:trView(i)}));
+  trBot();
+}
+function trBot(){
+  const g=TR.game;clearTimeout(TR.bt);
+  if(!g||g.winner!==null||g.reveal||TR.players[g.turn].kind!=='bot')return;
+  TR.bt=setTimeout(()=>{const p=g.turn;if(TR.game!==g||TR.players[p].kind!=='bot')return;const a=botAction(g,p);trAct(p,a.type,a.ids);},900+Math.random()*1100);
+}
+// Invitado: recibe la sala y las vistas del anfitrión
+function trGuestMsg(m,t){
+  const exit=()=>{t.onclose=null;try{t.close();}catch{}trSel=new Set();home();};
+  if(m.t==='trlobby'){
+    go(`<main class="c"><h2>🃏 Trampa</h2><ul class="pls">${m.names.map((n,i)=>`<li>${i===0?'👑':'📱'} ${esc(n)}${i===m.you?' (tú)':''}</li>`).join('')}</ul>
+    <p class="sub">Esperando que el anfitrión empiece…</p><button class="ghost" id="bk">Salir</button></main>`,()=>{$('#bk').onclick=exit;});
+  }else if(m.t==='trview'){
+    trRender(m.v,{play:ids=>t.send({t:'trplay',ids}),doubt:()=>t.send({t:'trdoubt'}),pass:()=>t.send({t:'trpass'}),rematch:null,exit});
+  }
+}
+const trCard=(id,cls='')=>{const s=suitOf(id);return `<button class="pc ${s===1||s===2?'red':''} ${cls}" data-id="${id}">${RANKS[rankOf(id)]}<small>${SUITS[s]}</small></button>`;};
+const trFace=id=>{const s=suitOf(id);return `<span class="pf ${s===1||s===2?'red':''}">${RANKS[rankOf(id)]}${SUITS[s]}</span>`;};
+function trRender(v,A){
+  const me=v.me,nm=i=>esc(v.names[i]),myTurn=v.turn===me&&!v.reveal&&v.winner===null;
+  for(const id of [...trSel])if(!v.hand.includes(id))trSel.delete(id);
+  let info;
+  if(v.reveal){
+    const r=v.reveal;
+    info=`<div class="rvl">${r.cards.map(trFace).join('')}</div><h3 class="res ${r.truthful?'r-1':'r1'}">${nm(r.doubter)} dudó de ${nm(r.target)}: ${r.truthful?'¡decía la verdad!':'¡mentía!'}</h3><p class="sub">${nm(r.loser)} recoge la pila</p>`;
+  }else if(v.winner!==null){
+    info=`<h2>🏆 Ganó ${nm(v.winner)}${v.winner===me?' (¡tú!)':''}</h2>${A.rematch?'<button id="re">Revancha</button>':'<p class="sub">Esperando al anfitrión…</p>'}<button class="ghost" id="ex">Salir</button>`;
+  }else{
+    info=`<div class="pilev">🂠 <b>${v.pile}</b></div>
+    <p>${myTurn?'<b>Tu turno</b>':'Turno de <b>'+nm(v.turn)+'</b>'} · toca jugar: <span class="req">${v.required}</span></p>
+    ${v.last?`<p class="sub">${nm(v.last.by)} dijo: ${v.last.count} × ${v.last.rank}</p>`:'<p class="sub">Pila vacía: abre la jugada</p>'}
+    ${v.pendingWin!==null?`<p class="warn">⚠️ ${nm(v.pendingWin)} se quedó sin cartas${myTurn?': ¿dudas?':''}</p>`:''}`;
+  }
+  const acts=myTurn?(v.pendingWin!==null
+    ?'<button id="db">¡MENTIRA! 🤥</button><button class="ghost" id="ps">Aceptar (gana '+nm(v.pendingWin)+')</button>'
+    :'<button id="pl" disabled>Jugar</button>'+(v.last?'<button class="ghost" id="db">¡MENTIRA! 🤥</button>':'')):'';
+  go(`<main class="tr"><header class="trh">${v.names.map((n,i)=>`<div class="pl ${i===v.turn&&v.winner===null?'turn':''} ${i===me?'me':''}">${v.kinds[i]==='bot'?'🤖':i===0?'👑':'📱'} ${esc(n)}<b>${v.counts[i]}</b></div>`).join('')}</header>
+  <section class="mid">${info}</section><div class="acts">${acts}</div>
+  <footer class="trhand">${v.hand.map(id=>trCard(id,trSel.has(id)?'sel':'')).join('')}</footer></main>`,()=>{
+    const pl=$('#pl'),upd=()=>{if(pl){pl.disabled=!(trSel.size>=1&&trSel.size<=4);pl.textContent=trSel.size?`Jugar ${trSel.size} como «${v.required}»`:'Elige 1-4 cartas';}};
+    upd();
+    app.querySelectorAll('.pc').forEach(b=>b.onclick=()=>{if(!myTurn||v.pendingWin!==null)return;const id=+b.dataset.id;trSel.has(id)?trSel.delete(id):trSel.add(id);b.classList.toggle('sel');upd();});
+    if(pl)pl.onclick=()=>{const ids=[...trSel];trSel=new Set();navigator.vibrate&&navigator.vibrate(20);A.play(ids);};
+    if($('#db'))$('#db').onclick=()=>A.doubt();
+    if($('#ps'))$('#ps').onclick=()=>A.pass();
+    if($('#re'))$('#re').onclick=()=>{trSel=new Set();A.rematch();};
+    if($('#ex'))$('#ex').onclick=A.exit;
   });
 }
 
