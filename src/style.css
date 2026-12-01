@@ -34,3 +34,13 @@ header{display:flex;justify-content:space-between;font-weight:700}
 
 input{font:inherit;width:100%;max-width:320px;padding:12px;border-radius:12px;border:1px solid #3a3358;background:#1d1830;color:#f2eefc;text-align:center}
 .rk{width:100%;border-collapse:collapse}.rk th,.rk td{padding:6px;border-bottom:1px solid #2a2540}.rk td:nth-child(2){text-align:left}
+
+.hc{transition:transform .15s,filter .25s,opacity .25s}
+.hc:disabled{cursor:not-allowed}
+.hand.lock .hc:not(.sel){filter:grayscale(1) brightness(.55);opacity:.55}
+.hand.lock .hc.sel{filter:none;opacity:1}
+.hand.ready .hc:not(:disabled):hover{transform:translateY(-6px)}
+.hand.ready .hc:not(:disabled){animation:rdy 1.8s ease-in-out infinite}
+@keyframes rdy{50%{transform:translateY(-3px)}}
+.hand.ready .hc:not(:disabled):active{animation:none}
+.hand.ready+*{}

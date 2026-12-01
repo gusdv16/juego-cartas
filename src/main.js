@@ -143,7 +143,7 @@ function render(v,onPick,onRematch){
   go(`<main class="g"><header><span>Ronda ${Math.min(v.round,v.total)}/${v.total}</span><span class="sc">Tú ${v.me} · Rival ${v.opp}</span></header>
   <section class="mid">${mid}</section>
   <p class="hint">🔥 vence 🌿 · 🌿 vence 💧 · 💧 vence 🔥 (+2)</p>
-  <footer class="hand">${v.hand.map(c=>`<button class="hc ${c.used?'used':''} ${v.picked===c.id?'sel':''}" data-id="${c.id}" ${c.used||v.picked!==null||rv||v.over?'disabled':''}>${card(c)}</button>`).join('')}</footer></main>`,()=>{
+  <footer class="hand ${v.picked!==null||rv||v.over?'lock':'ready'}">${v.hand.map(c=>`<button class="hc ${c.used?'used':''} ${v.picked===c.id?'sel':''}" data-id="${c.id}" ${c.used||v.picked!==null||rv||v.over?'disabled':''}>${card(c)}</button>`).join('')}</footer></main>`,()=>{
     app.querySelectorAll('.hc').forEach(b=>b.onclick=()=>onPick(+b.dataset.id));
     if(v.over){$('#re').onclick=onRematch;$('#ho').onclick=()=>{keepTimer();home();};}
   });
