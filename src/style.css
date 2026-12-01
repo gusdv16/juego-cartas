@@ -74,3 +74,4 @@ input{font:inherit;width:100%;max-width:320px;padding:12px;border-radius:12px;bo
 .boat{position:relative;width:180px;height:120px;border-radius:0 0 90px 90px;overflow:hidden;border-bottom:3px solid #3a3358;display:flex;align-items:flex-start;justify-content:center}
 .boat span{font-size:60px;position:relative;z-index:1}
 .water{position:absolute;left:0;right:0;bottom:0;background:#2468c9aa;transition:height .05s}
+.mini button:disabled{opacity:.45}

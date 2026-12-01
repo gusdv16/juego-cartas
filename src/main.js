@@ -182,6 +182,10 @@ function minigame(back,forced,net){
       go(`<main class="c mini"><h2>${msg}</h2><p class="big">${n}</p><p class="sub">${nb?'🎉 ¡Nuevo récord!':'Récord: '+(bests[t.id]||0)}</p>${net?'<p id="vs"></p>':''}
       <button id="ot">Otra vez</button><button class="ghost" id="bk">Volver</button></main>`,()=>{
         miniActive=false;
+        // Bloqueo breve: quien sigue tocando por inercia no debe pulsar los botones antes de ver el resultado.
+        const ob=$('#ot'),bb=$('#bk');let lock=3;ob.disabled=bb.disabled=true;ob.textContent='Otra vez (3)';
+        const li=setInterval(()=>{lock--;if(lock<=0){clearInterval(li);ob.disabled=bb.disabled=false;ob.textContent='Otra vez';}else ob.textContent='Otra vez ('+lock+')';},600);
+        cleanup=()=>clearInterval(li);
         if(net){
           const showVs=()=>{const e=$('#vs');if(!e)return;e.textContent=oppScore==null?'Rival jugando…':`Rival: ${fmt(oppScore)} · ${sc>oppScore?'🏆 ¡Ganaste el minijuego!':sc<oppScore?'😵 Perdiste':'🤝 Empate'}`;};
           oppCb=showVs;showVs();net.send({t:'miniscore',sc});
